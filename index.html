@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>마운자로 재고 알림</title>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: Arial, sans-serif;
+      background: #f5f6f8;
+      color: #222;
+    }
+
+    .container { max-width: 750px; margin: auto; }
+
+    .header {
+      background: white;
+      padding: 24px;
+      border-radius: 14px;
+      margin-bottom: 18px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+    }
+
+    h1 { margin: 0 0 10px; font-size: 24px; }
+    .description { color: #777; font-size: 14px; }
+
+    .status {
+      background: white;
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 18px;
+      font-weight: bold;
+    }
+
+    .normal { color: #16834a; }
+    .warning, .error { color: #e00000; }
+
+    .notification-status {
+      background: white;
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 18px;
+      font-size: 13px;
+      color: #666;
+      line-height: 1.6;
+      overflow-wrap: anywhere;
+    }
+
+    .shortage-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .item {
+      background: white;
+      padding: 18px;
+      border-radius: 12px;
+      border-left: 5px solid #e00000;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+    }
+
+    .item-title {
+      font-size: 17px;
+      font-weight: bold;
+      margin-bottom: 10px;
+    }
+
+    .item-info {
+      font-size: 14px;
+      color: #666;
+      line-height: 1.8;
+    }
+
+    .stock-number {
+      color: #e00000;
+      font-weight: bold;
+      font-size: 20px;
+    }
+
+    button {
+      border: none;
+      background: #222;
+      color: white;
+      padding: 12px 18px;
+      border-radius: 8px;
+      cursor: pointer;
+      margin: 5px 5px 5px 0;
+      font-size: 14px;
+    }
+
+    button:hover { background: #444; }
+
+    .footer {
+      margin-top: 20px;
+      font-size: 12px;
+      color: #999;
+      text-align: center;
+      line-height: 1.7;
+    }
+
+    .popup {
+      display: none;
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      width: min(360px, calc(100% - 40px));
+      background: #fff;
+      border: 2px solid #e00000;
+      border-radius: 12px;
+      padding: 18px;
+      box-shadow: 0 5px 20px rgba(0,0,0,0.2);
+      z-index: 9999;
+    }
+
+    .popup-title {
+      color: #e00000;
+      font-size: 17px;
+      font-weight: bold;
+      margin-bottom: 10px;
+    }
+
+    .popup-content { font-size: 14px; line-height: 1.7; }
+    .popup-close { margin-top: 12px; background: #e00000; }
+  </style>
+</head>
+
+<body>
+<div class="container">
+
+  <div class="header">
+    <h1>마운자로 재고 관리</h1>
+    <div class="description">오늘 날짜 재고만 자동 확인합니다.</div>
+  </div>
+
+  <div class="status" id="status">재고 확인 준비 중...</div>
+
+  <div class="notification-status" id="notificationStatus">
+    브라우저 알림 상태 확인 중...
+  </div>
+
+  <div>
+    <button onclick="enableNotifications()">브라우저 알림 허용</button>
+    <button onclick="testNotification()">알림 테스트</button>
+    <button onclick="checkStock()">지금 재고 확인</button>
+  </div>
+
+  <h3>오늘의 재고 부족 항목</h3>
+
+  <div class="shortage-list" id="shortageList">
+    재고를 확인하고 있습니다.
+  </div>
+
+  <div class="footer">
+    15초 간격으로 오늘 날짜의 재고를 자동 확인합니다.<br>
+    알림을 받으려면 이 탭을 닫지 말고 열어 두세요.
+  </div>
+
+</div>
+
+<div class="popup" id="popup">
+  <div class="popup-title">재고 부족 알림</div>
+  <div class="popup-content" id="popupContent"></div>
+  <button class="popup-close" onclick="closePopup()">확인</button>
+</div>
+
+<script>
+  /**************************************************
+   * ★ 여기 두 줄만 바꾸면 됩니다 ★
+   * API_URL : Apps Script 웹앱 배포 주소 (…/exec 로 끝나는 주소)
+   * API_KEY : '마운자로 재고 알림 코드.gs'의 API_KEY와 똑같이
+   **************************************************/
+  const API_URL = "https://script.google.com/macros/s/AKfycbxaqdYCrO3K1cZWez75_4azogUw5k4Mf1DDJPB4Tfx4FMyWanSHOZqoQE9nVbs-EczVrQ/exec";
+  const API_KEY = "mounjaro-1234";
+
+  const CHECK_INTERVAL = 15000;
+  const STORAGE_KEY = "mounjaro_shortage_keys_v2";
+
+  let previousKeys = new Set();
+  let isChecking = false;
+  let storageAvailable = false;
+
+  function getNotificationAPI() {
+    return window.Notification ||
+      (typeof Notification !== "undefined" ? Notification : null);
+  }
+
+  function loadPreviousKeys() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+
+      if (saved !== null) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          previousKeys = new Set(parsed);
+        }
+      }
+
+      storageAvailable = true;
+    } catch (error) {
+      storageAvailable = false;
+      previousKeys = new Set();
+    }
+  }
+
+  function savePreviousKeys(keys) {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(Array.from(keys))
+      );
+      storageAvailable = true;
+    } catch (error) {
+      storageAvailable = false;
+    }
+  }
+
+  function updateNotificationStatus(message) {
+    document.getElementById("notificationStatus").textContent = message;
+  }
+
+  function showNotificationPermission() {
+    const NotificationAPI = getNotificationAPI();
+
+    if (!NotificationAPI) {
+      updateNotificationStatus(
+        "이 브라우저는 바탕화면 알림을 지원하지 않습니다."
+      );
+      return;
+    }
+
+    const permission = NotificationAPI.permission;
+
+    if (permission === "granted") {
+      updateNotificationStatus(
+        "브라우저 알림 허용됨 · 바탕화면 알림 사용 가능"
+      );
+    } else if (permission === "denied") {
+      updateNotificationStatus(
+        "브라우저 알림 차단됨 · 주소창 왼쪽 아이콘 → 사이트 설정 → 알림을 '허용'으로 바꾼 뒤 새로고침해 주세요."
+      );
+    } else {
+      updateNotificationStatus(
+        "브라우저 알림 권한이 필요합니다. '브라우저 알림 허용' 버튼을 눌러 주세요."
+      );
+    }
+  }
+
+  async function enableNotifications() {
+    const NotificationAPI = getNotificationAPI();
+
+    if (!NotificationAPI) {
+      alert("이 브라우저는 알림 기능을 지원하지 않습니다.");
+      return;
+    }
+
+    try {
+      const permission = await NotificationAPI.requestPermission();
+      showNotificationPermission();
+
+      if (permission === "granted") {
+        alert("브라우저 알림이 허용되었습니다. '알림 테스트'를 눌러 확인해 보세요.");
+      } else {
+        alert("브라우저 알림이 허용되지 않았습니다.");
+      }
+    } catch (error) {
+      updateNotificationStatus(
+        "알림 권한 요청 오류: " + error.message
+      );
+    }
+  }
+
+  function testNotification() {
+    const NotificationAPI = getNotificationAPI();
+
+    if (!NotificationAPI) {
+      updateNotificationStatus(
+        "오류: 이 브라우저는 알림 기능을 지원하지 않습니다."
+      );
+      return;
+    }
+
+    const permission = NotificationAPI.permission;
+
+    if (permission !== "granted") {
+      updateNotificationStatus(
+        "현재 알림 권한: " + permission +
+        " · '브라우저 알림 허용' 버튼을 눌러 주세요."
+      );
+      return;
+    }
+
+    try {
+      const notification = new NotificationAPI(
+        "마운자로 알림 테스트",
+        {
+          body: "바탕화면 알림이 정상적으로 작동합니다.",
+          tag: "mounjaro-test-" + Date.now(),
+          requireInteraction: true
+        }
+      );
+
+      updateNotificationStatus(
+        "알림 생성 성공 · 바탕화면 표시를 확인하고 있습니다."
+      );
+
+      notification.onshow = function() {
+        updateNotificationStatus(
+          "테스트 성공! 바탕화면 알림이 표시되었습니다."
+        );
+      };
+
+      notification.onclick = function() {
+        window.focus();
+        notification.close();
+      };
+
+      notification.onerror = function() {
+        updateNotificationStatus(
+          "알림 표시 오류가 발생했습니다."
+        );
+      };
+
+    } catch (error) {
+      updateNotificationStatus(
+        "알림 생성 오류: " + error.name + " · " + error.message
+      );
+    }
+  }
+
+  function checkStock() {
+    if (isChecking) return;
+
+    if (!API_URL.startsWith("https://script.google.com/")) {
+      handleError(
+        "API_URL이 설정되지 않았습니다. index.html 맨 아래쪽 API_URL에 웹앱 주소를 넣어 주세요."
+      );
+      return;
+    }
+
+    isChecking = true;
+    document.getElementById("status").textContent =
+      "오늘의 재고 확인 중...";
+
+    const url = API_URL +
+      "?mode=data" +
+      "&key=" + encodeURIComponent(API_KEY) +
+      "&t=" + Date.now();
+
+    fetch(url)
+      .then(response => response.json())
+      .then(handleStockResult)
+      .catch(function(error) {
+        handleError(
+          (error && error.message ? error.message : error) +
+          " · 확인할 것: 웹앱 액세스 권한이 '모든 사용자'인지, API_URL이 맞는지"
+        );
+      });
+  }
+
+  function handleStockResult(result) {
+    isChecking = false;
+
+    if (!result || !result.success) {
+      handleError(
+        (result && result.error) || "재고 데이터를 가져오지 못했습니다."
+      );
+      return;
+    }
+
+    const shortages = result.shortages || [];
+
+    const currentKeys = new Set(
+      shortages.map(item => String(item.key))
+    );
+
+    const newShortages = shortages.filter(item =>
+      !previousKeys.has(String(item.key))
+    );
+
+    previousKeys = currentKeys;
+    savePreviousKeys(currentKeys);
+
+    updateStatus(shortages, result.today);
+    renderShortages(shortages);
+
+    if (newShortages.length > 0) {
+      showPopup(newShortages);
+      sendDesktopNotification(newShortages);
+    } else {
+      showNotificationPermission();
+    }
+
+    if (!storageAvailable) {
+      updateNotificationStatus(
+        "주의: 브라우저 저장 기능을 사용할 수 없어 새로고침 시 중복 알림이 발생할 수 있습니다."
+      );
+    }
+  }
+
+  function updateStatus(shortages, today) {
+    const status = document.getElementById("status");
+
+    if (shortages.length === 0) {
+      status.className = "status normal";
+      status.textContent =
+        today + " · 모든 재고 정상 · 부족 항목 없음";
+    } else {
+      status.className = "status warning";
+      status.textContent =
+        today + " · 재고 부족 항목 " +
+        shortages.length + "개 확인";
+    }
+  }
+
+  function renderShortages(shortages) {
+    const list = document.getElementById("shortageList");
+
+    if (shortages.length === 0) {
+      list.innerHTML =
+        '<div class="item">오늘 날짜의 부족 재고가 없습니다.</div>';
+      return;
+    }
+
+    list.innerHTML = "";
+
+    shortages.forEach(item => {
+      const card = document.createElement("div");
+      card.className = "item";
+
+      const title = document.createElement("div");
+      title.className = "item-title";
+      title.textContent = item.medicine;
+
+      const info = document.createElement("div");
+      info.className = "item-info";
+
+      const sheet = document.createElement("div");
+      sheet.textContent = "시트: " + item.sheetName;
+
+      const date = document.createElement("div");
+      date.textContent = "날짜: " + (item.date || "-");
+
+      const stock = document.createElement("div");
+      stock.appendChild(document.createTextNode("현재 재고: "));
+      const stockNumber = document.createElement("span");
+      stockNumber.className = "stock-number";
+      stockNumber.textContent = item.stock + "개";
+      stock.appendChild(stockNumber);
+
+      const limit = document.createElement("div");
+      limit.textContent = "부족 기준: " + item.limit + "개 이하";
+
+      info.appendChild(sheet);
+      info.appendChild(date);
+      info.appendChild(stock);
+      info.appendChild(limit);
+
+      card.appendChild(title);
+      card.appendChild(info);
+      list.appendChild(card);
+    });
+  }
+
+  function showPopup(items) {
+    const popup = document.getElementById("popup");
+    const content = document.getElementById("popupContent");
+
+    content.innerHTML = "";
+
+    items.forEach(item => {
+      const line = document.createElement("div");
+      line.textContent =
+        item.medicine + " : 현재 " + item.stock + "개";
+      content.appendChild(line);
+    });
+
+    popup.style.display = "block";
+  }
+
+  function closePopup() {
+    document.getElementById("popup").style.display = "none";
+  }
+
+  function sendDesktopNotification(items) {
+    const NotificationAPI = getNotificationAPI();
+
+    if (!NotificationAPI ||
+        NotificationAPI.permission !== "granted") {
+      updateNotificationStatus(
+        "바탕화면 알림 권한이 허용되지 않았습니다. '브라우저 알림 허용' 버튼을 눌러 주세요."
+      );
+      return;
+    }
+
+    let successCount = 0;
+
+    items.forEach(item => {
+      try {
+        const notification = new NotificationAPI(
+          "마운자로 재고 부족",
+          {
+            body: item.medicine +
+              "\n현재 재고: " + item.stock + "개 (기준 " + item.limit + "개 이하)",
+            tag: String(item.key),
+            requireInteraction: true
+          }
+        );
+
+        notification.onshow = function() {
+          successCount++;
+          updateNotificationStatus(
+            "바탕화면 알림 표시 확인 · " + successCount + "개"
+          );
+        };
+
+        notification.onclick = function() {
+          window.focus();
+          notification.close();
+        };
+
+        notification.onerror = function() {
+          updateNotificationStatus(
+            "바탕화면 알림 표시 실패 · 윈도우 알림 설정에서 Chrome이 켜져 있는지 확인해 주세요."
+          );
+        };
+
+      } catch (error) {
+        updateNotificationStatus(
+          "바탕화면 알림 생성 오류: " +
+          error.name + " · " + error.message
+        );
+      }
+    });
+  }
+
+  function handleError(error) {
+    isChecking = false;
+
+    const status = document.getElementById("status");
+    status.className = "status error";
+    status.textContent =
+      "재고 확인 오류: " +
+      (error && error.message ? error.message : error);
+  }
+
+  loadPreviousKeys();
+  showNotificationPermission();
+  checkStock();
+
+  setInterval(checkStock, CHECK_INTERVAL);
+</script>
+</body>
+</html>
